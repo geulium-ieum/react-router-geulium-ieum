@@ -13,9 +13,6 @@ export async function action({ request }: Route.ActionArgs) {
   const name = formData.get("name") as string;
   const phone = formData.get("phone") as string;
 
-  console.log("name", name);
-  console.log("phone", phone);
-
   try {
     const response = (await userService.post.findId({ name, phone })) as {
       maskedEmail?: string;
