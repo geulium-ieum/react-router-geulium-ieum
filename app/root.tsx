@@ -52,12 +52,6 @@ async function authMiddleware({ request, context }: Route.LoaderArgs) {
 }
 
 export const middleware: Route.MiddlewareFunction[] = [
-  async (_, next) => {
-    const start = performance.now();
-    await next();
-    const duration = performance.now() - start;
-    console.log(`Navigation took ${duration}ms`);
-  },
   authMiddleware
 ];
 
