@@ -1,10 +1,11 @@
 import { userContext } from "~/context/userContext";
 import type { Route } from "./+types/Home";
 import { getSession } from "~/lib/sessions.server";
-import { Form, Link, redirect } from "react-router";
+import { data, Link, redirect, useFetcher } from "react-router";
 import { familyGroupService } from "~/lib/services/familyGroup";
+import { requireSameOriginPost } from "~/lib/requests.server";
 import { toast } from "sonner";
-import React, { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../../ui/dialog";
 import { Button } from "../../ui/button";
 import { Plus, Users } from "lucide-react";
@@ -52,39 +53,60 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
   return {
     user,
-    token,
     memberContent,
     memorialContent
   };
 }
 
+export async function action({ request, context }: Route.ActionArgs) {
+  requireSameOriginPost(request);
+  const session = await getSession(request.headers.get("Cookie"));
+  const token = session.get("token");
+  if (!context.get(userContext) || !token) {
+    return redirect("/login");
+  }
+
+  const formData = await request.formData();
+  const name = formData.get("name");
+  const description = formData.get("description");
+  if (
+    typeof name !== "string" ||
+    !name.trim() ||
+    typeof description !== "string"
+  ) {
+    return data({ error: "그룹 이름과 설명을 확인해주세요." }, { status: 400 });
+  }
+
+  try {
+    await familyGroupService.post.createFamilyGroup({ token, name, description });
+    return { ok: true };
+  } catch {
+    return data({ error: "그룹 생성에 실패했습니다." }, { status: 502 });
+  }
+}
+
 export default function FamilyGroup({ loaderData }: Route.ComponentProps) {
-  const { user, token, memberContent, memorialContent } = loaderData;
+  const { user, memberContent, memorialContent } = loaderData;
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDescription, setNewGroupDescription] = useState('');
 
-  const handleCreateGroup = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!newGroupName.trim()) {
-      toast.error('그룹 이름을 입력해주세요');
+  const fetcher = useFetcher<typeof action>();
+  const { data: result, state, reset } = fetcher;
+
+  useEffect(() => {
+    if (state !== "idle" || !result) return;
+    reset();
+    if ("error" in result) {
+      toast.error(result.error);
       return;
-    }
-    try {
-      await familyGroupService.post.createFamilyGroup({
-        token,
-        name: newGroupName,
-        description: newGroupDescription
-      });
-    } catch (error) {
-      toast.error('그룹 생성에 실패했습니다.');
     }
     setNewGroupName('');
     setNewGroupDescription('');
     setIsCreateDialogOpen(false);
     toast.success('가족 그룹이 생성되었습니다');
-  };
+  }, [result, state, reset]);
 
   return (
     <div className="max-w-7xl mx-auto min-h-[calc(100vh-398px)] px-4 sm:px-6 lg:px-8 py-12">
@@ -93,56 +115,54 @@ export default function FamilyGroup({ loaderData }: Route.ComponentProps) {
           <h1 className="text-3xl text-gray-900 mb-2">가족 그룹</h1>
           <p className="text-gray-600">가족 구성원과 함께 추억을 공유하세요</p>
         </div>
-        {memberContent.length > 0 && (
-          <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+        <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+          {memberContent.length > 0 && (
             <DialogTrigger asChild>
               <Button>
                 <Plus className="w-4 h-4 mr-2" />
                 새 그룹 만들기
               </Button>
             </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>새 가족 그룹 만들기</DialogTitle>
-                <DialogDescription>
-                  가족 구성원들과 함께 추모관을 관리할 수 있는 그룹을 만드세요
-                </DialogDescription>
-              </DialogHeader>
-              <Form method="POST" onSubmit={handleCreateGroup}>
-                <div className="space-y-4">
-                  <div className='space-y-2'>
-                    <Label htmlFor="group-name">그룹 이름</Label>
-                    <Input
-                      id="group-name"
-                      name="name"
-                      placeholder="예: 김씨 가문"
-                      value={newGroupName}
-                      onChange={(e) => setNewGroupName(e.target.value)}
-                    />
-                  </div>
-                  <div className='space-y-2'>
-                    <Label htmlFor="group-description">설명 (선택)</Label>
-                    <Input
-                      id="group-description"
-                      name="description"
-                      placeholder="그룹에 대한 간단한 설명"
-                      value={newGroupDescription}
-                      onChange={(e) => setNewGroupDescription(e.target.value)}
-                    />
-                  </div>
-                  <div className="flex justify-end gap-3">
-                    <Button type="button" variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
-                      취소
-                    </Button>
-                    <Button type="submit">
-                      생성
-                    </Button>
-                  </div>
-                </div>
-              </Form>
-            </DialogContent>
-          </Dialog>
-        )}
+          )}
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>새 가족 그룹 만들기</DialogTitle>
+              <DialogDescription>
+                가족 구성원들과 함께 추모관을 관리할 수 있는 그룹을 만드세요
+              </DialogDescription>
+            </DialogHeader>
+            <fetcher.Form method="post" className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="group-name">그룹 이름</Label>
+                <Input
+                  id="group-name"
+                  name="name"
+                  placeholder="예: 김씨 가문"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="group-description">설명 (선택)</Label>
+                <Input
+                  id="group-description"
+                  name="description"
+                  placeholder="그룹에 대한 간단한 설명"
+                  value={newGroupDescription}
+                  onChange={(e) => setNewGroupDescription(e.target.value)}
+                />
+              </div>
+              <div className="flex justify-end gap-3">
+                <Button type="button" variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
+                  취소
+                </Button>
+                <Button type="submit" disabled={state !== "idle"}>
+                  생성
+                </Button>
+              </div>
+            </fetcher.Form>
+          </DialogContent>
+        </Dialog>
       </div>
 
       {/* Groups Grid */}

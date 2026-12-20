@@ -1,22 +1,19 @@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
-import { Form, useNavigate } from "react-router";
+import { useFetcher } from "react-router";
 import { Label } from "../ui/label";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Globe, Lock } from "lucide-react";
 import { Button } from "../ui/button";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { uploadService } from "~/lib/services/upload";
-import { memorialService } from "~/lib/services/memorial";
+import type { action } from "~/routes/create-memorial";
 
 export default function RegisterMemorialHallDialog({
-  token,
   isOpen,
   setIsOpen
 }: {
-  token?: string;
   isOpen: boolean;
   setIsOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }) {
@@ -28,59 +25,30 @@ export default function RegisterMemorialHallDialog({
     biography: "",
     visibility: "PUBLIC" as "PUBLIC" | "PRIVATE",
   });
-  
-  const navigate = useNavigate();
+  const fetcher = useFetcher<typeof action>();
+  const { data: result, state, reset } = fetcher;
 
-  const handleRegisterSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!token) {
-      toast.error("로그인이 필요합니다.");
-      return navigate("/login", { replace: true });
-    };
-
-    if (
-      !registerData.name ||
-      !registerData.birthDate ||
-      !registerData.deathDate
-    ) {
-      toast.error("필수 항목을 모두 입력해주세요");
+  useEffect(() => {
+    if (state !== "idle" || !result) return;
+    reset();
+    if ("error" in result) {
+      toast.error(result.error);
       return;
     }
 
-    try {
-      // TODO: 추모관 이미지 업로드 진행 중
-      // const photoUrl = await uploadService.post.memorialPhoto({
-      //   token,
-      //   memorialId
-      // });
-      await memorialService.post.memorial({
-        token,
-        deceasedName: registerData.name,
-        location: registerData.location,
-        birthDate: registerData.birthDate,
-        deathDate: registerData.deathDate,
-        biography: registerData.biography,
-        visibility: registerData.visibility,
-        status: "PENDING",
-        photoUrl: ""
-      });
-      toast.success(
-        "추모관 등록 신청이 완료되었습니다. 관리자 승인 후 이용 가능합니다.",
-      );
-      setIsOpen(false);
-      setRegisterData({
-        name: "",
-        birthDate: "",
-        deathDate: "",
-        location: "",
-        biography: "",
-        visibility: "PUBLIC",
-      });
-    } catch (error) {
-      toast.error("오류가 발생했습니다.");
-      console.error(error);
-    }
-  };
+    toast.success(
+      "추모관 등록 신청이 완료되었습니다. 관리자 승인 후 이용 가능합니다.",
+    );
+    setIsOpen(false);
+    setRegisterData({
+      name: "",
+      birthDate: "",
+      deathDate: "",
+      location: "",
+      biography: "",
+      visibility: "PUBLIC",
+    });
+  }, [result, state, reset, setIsOpen]);
 
   return (
     <Dialog
@@ -95,10 +63,12 @@ export default function RegisterMemorialHallDialog({
             가능합니다.
           </DialogDescription>
         </DialogHeader>
-        <Form
-          onSubmit={handleRegisterSubmit}
+        <fetcher.Form
+          method="post"
+          action="/actions/memorial/create"
           className="space-y-6"
         >
+          <input type="hidden" name="visibility" value={registerData.visibility} />
           <div className="grid md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="reg-name">
@@ -106,6 +76,7 @@ export default function RegisterMemorialHallDialog({
               </Label>
               <Input
                 id="reg-name"
+                name="deceasedName"
                 required
                 value={registerData.name}
                 onChange={(e) =>
@@ -122,6 +93,7 @@ export default function RegisterMemorialHallDialog({
               <Label htmlFor="reg-location">안치 위치</Label>
               <Input
                 id="reg-location"
+                name="location"
                 value={registerData.location}
                 onChange={(e) =>
                   setRegisterData((prev) => ({
@@ -140,6 +112,7 @@ export default function RegisterMemorialHallDialog({
               </Label>
               <Input
                 id="reg-birth"
+                name="birthDate"
                 type="date"
                 required
                 value={registerData.birthDate}
@@ -158,6 +131,7 @@ export default function RegisterMemorialHallDialog({
               </Label>
               <Input
                 id="reg-death"
+                name="deathDate"
                 type="date"
                 required
                 value={registerData.deathDate}
@@ -175,6 +149,7 @@ export default function RegisterMemorialHallDialog({
             <Label htmlFor="reg-bio">약력 및 소개</Label>
             <Textarea
               id="reg-bio"
+              name="biography"
               rows={4}
               value={registerData.biography}
               onChange={(e) =>
@@ -247,9 +222,9 @@ export default function RegisterMemorialHallDialog({
             >
               취소
             </Button>
-            <Button type="submit">등록 신청</Button>
+            <Button type="submit" disabled={state !== "idle"}>등록 신청</Button>
           </div>
-        </Form>
+        </fetcher.Form>
       </DialogContent>
     </Dialog>
   )

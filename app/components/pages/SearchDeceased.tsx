@@ -36,15 +36,10 @@ import { memorialService } from "~/lib/services/memorial";
 import { userContext } from "~/context/userContext";
 import type { MemorialFilter } from "~/types";
 import RegisterMemorialHallDialog from "~/components/organisms/RegisterMemorialHallDialog";
-import { getSession } from "~/lib/sessions.server";
 import { Link } from "react-router";
 
-export async function loader({ request, context }: Route.LoaderArgs) {
-  const user = context.get(userContext);
-  const cookie = request.headers.get("Cookie");
-  const session = await getSession(cookie);
-  const token = session.get("token");
-  return { user, token };
+export async function loader({ context }: Route.LoaderArgs) {
+  return { user: context.get(userContext) };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -68,7 +63,7 @@ export default function SearchDeceased({
   loaderData,
   actionData,
 }: Route.ComponentProps) {
-  const { user, token } = loaderData;
+  const { user } = loaderData;
   const [searchParams, setSearchParams] = useState({
     name: "",
     birthDate: "",
@@ -282,7 +277,6 @@ export default function SearchDeceased({
 
       {/* Register Memorial Dialog */}
       <RegisterMemorialHallDialog
-        token={token}
         isOpen={isRegisterDialogOpen}
         setIsOpen={setIsRegisterDialogOpen}
       />

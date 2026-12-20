@@ -4,7 +4,10 @@ import React, { useEffect, useState } from "react";
 import type { Route } from "./+types/Mypage";
 import { userContext } from "~/context/userContext";
 import { getSession, destroySession } from "~/lib/sessions.server";
-import { Form, redirect, useRevalidator } from "react-router";
+import { data, Form, redirect, useFetcher } from "react-router";
+import * as v from "valibot";
+import { isResourceId, requireSameOriginPost } from "~/lib/requests.server";
+import { MemorialItemSchema } from "~/constants/memorial";
 import { userService } from "~/lib/services/user";
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
@@ -95,6 +98,15 @@ const statusOptions: {
   },
 ];
 
+const memorialUpdateFields = v.object({
+  ...v.pick(MemorialItemSchema, [
+    "deceasedName", "birthDate", "deathDate", "visibility", "status",
+  ]).entries,
+  location: v.string(),
+  biography: v.string(),
+  photoUrl: v.string(),
+});
+
 export async function loader({ request, context }: Route.LoaderArgs) {
   const user = context.get(userContext);
   const cookie = request.headers.get("Cookie");
@@ -111,13 +123,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const myMemorials = await userService.get.memorialList({ token });
     return {
       user,
-      token,
       myTributes: myTributes.content,
       myMemorials: myMemorials.content,
     };
   } catch (error) {
     console.log(error);
-    return { user, token, myTributes: [], myMemorials: [] };
+    return { user, myTributes: [], myMemorials: [] };
   }
 }
 
@@ -126,15 +137,65 @@ export async function action({ request, context }: Route.ActionArgs) {
   const cookie = request.headers.get("Cookie");
   const session = await getSession(cookie);
   const token = session.get("token");
+  if (!user || !token) {
+    return redirect("/login");
+  }
+
   const formData = await request.formData();
+  const intent = formData.get("intent");
+  if (intent !== null) {
+    requireSameOriginPost(request);
+    const id = formData.get("id");
+    if (!isResourceId(id)) {
+      return data({ error: "유효하지 않은 항목입니다." }, { status: 400 });
+    }
+
+    try {
+      switch (intent) {
+        case "updateTribute": {
+          const content = formData.get("content");
+          const isPublic = formData.get("isPublic");
+          if (
+            typeof content !== "string" ||
+            (isPublic !== "true" && isPublic !== "false")
+          ) {
+            return data({ error: "추모글과 공개 여부를 확인해주세요." }, { status: 400 });
+          }
+          await tributeService.put.tributeDetail({
+            id,
+            token,
+            content,
+            isPublic: isPublic === "true",
+          });
+          return { intent };
+        }
+        case "deleteTribute":
+          await tributeService.delete.tributeDetail({ id, token });
+          return { intent };
+        case "updateMemorial": {
+          const fields = v.safeParse(memorialUpdateFields, Object.fromEntries(formData));
+          if (!fields.success) {
+            return data({ error: "추모관 정보를 확인해주세요." }, { status: 400 });
+          }
+          await memorialService.put.memorialDetail({ id, token, ...fields.output });
+          return { intent };
+        }
+        case "deleteMemorial":
+          await memorialService.delete.memorialDetail({ id, token });
+          return { intent };
+        default:
+          return data({ error: "처리할 수 없는 요청입니다." }, { status: 400 });
+      }
+    } catch {
+      return data({ error: "요청 처리에 실패했습니다. 다시 시도해주세요." }, { status: 502 });
+    }
+  }
+
   const requestMethod = formData.get("requestMethod") as string;
   const name = formData.get("name") as string;
   const phone = formData.get("phone") as string;
   const marketingAgreed = formData.get("marketingAgreed") as "true" | "false";
   const isMarketingAgreed = marketingAgreed === "true";
-  if (!user || !token) {
-    return redirect("/login");
-  }
   if (requestMethod === "DELETE") {
     try {
       await userService.delete.user({ userId: user?.id, token });
@@ -168,9 +229,10 @@ export default function Mypage({
   loaderData,
   actionData,
 }: Route.ComponentProps) {
-  const { user, token, myTributes, myMemorials } = loaderData;
-  const isUpdated = actionData?.isUpdated;
-  const updatedAt = actionData?.updatedAt;
+  const { user, myTributes, myMemorials } = loaderData;
+  const profileUpdate = actionData && "isUpdated" in actionData ? actionData : undefined;
+  const isUpdated = profileUpdate?.isUpdated;
+  const updatedAt = profileUpdate?.updatedAt;
 
   const [isEdit, setIsEdit] = useState(false);
   const [name, setName] = useState(user.name || "");
@@ -213,7 +275,42 @@ export default function Mypage({
     photoUrl: "",
   });
 
-  const revalidator = useRevalidator();
+  const fetcher = useFetcher<typeof action>();
+  const { data: result, state, reset } = fetcher;
+  const isSubmitting = state !== "idle";
+
+  useEffect(() => {
+    if (state !== "idle" || !result) return;
+    reset();
+    if ("error" in result) {
+      toast.error(result.error);
+      return;
+    }
+    if (!("intent" in result)) return;
+
+    switch (result.intent) {
+      case "updateTribute":
+        setTributeIsOpen(false);
+        setIsTributeEdit(false);
+        toast.success("추모글을 수정했습니다.");
+        break;
+      case "deleteTribute":
+        setTributeDeleteIsOpen(false);
+        toast.success("추모글을 삭제했습니다.");
+        break;
+      case "updateMemorial":
+        setMemorialIsOpen(false);
+        setIsMemorialEdit(false);
+        toast.success("추모관을 수정했습니다.");
+        break;
+      case "deleteMemorial":
+        setDeleteMemorialIsOpen(false);
+        setMemorialIsOpen(false);
+        setSelectedMemorialId("");
+        toast.success("추모관을 삭제했습니다.");
+        break;
+    }
+  }, [result, state, reset]);
 
   const selectedMemorial = myMemorials.find(
     (memorial) => memorial.id === selectedMemorialId,
@@ -308,48 +405,22 @@ export default function Mypage({
     setTributeForm((prev) => ({ ...prev, content: e.target.value }));
   };
 
-  const handleToggleTributeEdit = async (
-    e: React.MouseEvent<HTMLButtonElement>,
-  ) => {
-    e.preventDefault();
-    if (isTributeEdit) {
-      try {
-        await tributeService.put.tributeDetail({
-          id: selectedTributeId,
-          content: tributeForm.content,
-          isPublic: tributeForm.isPublic,
-          token: token!,
-        });
-        revalidator.revalidate();
-        toast.success("추모글을 수정했습니다.");
-      } catch (error) {
-        console.error(error);
-        toast.error("추모글 수정에 실패했습니다.");
-      } finally {
-        setTributeForm({
-          content: "",
-          isPublic: false,
-        });
-        setTributeIsOpen(false);
-      }
+  const handleToggleTributeEdit = () => {
+    if (!isTributeEdit) {
+      setIsTributeEdit(true);
+      return;
     }
-    setIsTributeEdit((prev) => !prev);
+
+    fetcher.submit({
+      intent: "updateTribute",
+      id: selectedTributeId,
+      content: tributeForm.content,
+      isPublic: String(tributeForm.isPublic),
+    }, { method: "post" });
   };
 
-  const handleDeleteTribute = async () => {
-    try {
-      await tributeService.delete.tributeDetail({
-        id: selectedTributeId,
-        token,
-      });
-      revalidator.revalidate();
-      toast.success("추모글을 삭제했습니다.");
-    } catch (error) {
-      console.error(error);
-      toast.error("추모글 삭제에 실패했습니다.");
-    } finally {
-      setTributeDeleteIsOpen(false);
-    }
+  const handleDeleteTribute = () => {
+    fetcher.submit({ intent: "deleteTribute", id: selectedTributeId }, { method: "post" });
   };
 
   const handleMemorialOpenChange = (open: boolean) => {
@@ -365,65 +436,28 @@ export default function Mypage({
       setMemorialForm((prev) => ({ ...prev, [field]: e.target.value }));
     };
 
-  const handleToggleMemorialEdit = async (
-    e: React.MouseEvent<HTMLButtonElement>,
-  ) => {
-    e.preventDefault();
-    if (isMemorialEdit) {
-      try {
-        await memorialService.put.memorialDetail({
-          id: selectedMemorialId,
-          token,
-          deceasedName: memorialForm.deceasedName,
-          location: memorialForm.location,
-          birthDate: memorialForm.birthDate,
-          deathDate: memorialForm.deathDate,
-          biography: memorialForm.biography,
-          visibility: selectedMemorial!.visibility,
-          status: memorialForm.status,
-          photoUrl: "",
-        });
-        toast.success("추모관을 수정했습니다.");
-      } catch (error) {
-        console.error(error);
-        toast.error("추모관 수정에 실패했습니다.");
-      } finally {
-        setMemorialForm({
-          deceasedName: "",
-          location: "",
-          birthDate: "",
-          deathDate: "",
-          biography: "",
-          visibility: "PUBLIC",
-          status: "PENDING",
-          photoUrl: "",
-        });
-        setMemorialIsOpen(false);
-      }
+  const handleToggleMemorialEdit = () => {
+    if (!isMemorialEdit) {
+      setIsMemorialEdit(true);
+      return;
     }
-    setIsMemorialEdit((prev) => !prev);
+
+    if (!selectedMemorial) return;
+    fetcher.submit({
+      ...memorialForm,
+      intent: "updateMemorial",
+      id: selectedMemorialId,
+      visibility: selectedMemorial.visibility,
+      photoUrl: "",
+    }, { method: "post" });
   };
 
   const handleDeleteMemorialDialog = () => {
     setDeleteMemorialIsOpen(true);
   };
 
-  const handleDeleteMemorial = async () => {
-    try {
-      await memorialService.delete.memorialDetail({
-        id: selectedMemorialId,
-        token,
-      });
-      toast.success("추모관을 삭제했습니다.");
-      revalidator.revalidate();
-      setMemorialIsOpen(false);
-      setSelectedMemorialId("");
-    } catch (error) {
-      console.error(error);
-      toast.error("추모관 삭제에 실패했습니다.");
-    } finally {
-      setDeleteMemorialIsOpen(false);
-    }
+  const handleDeleteMemorial = () => {
+    fetcher.submit({ intent: "deleteMemorial", id: selectedMemorialId }, { method: "post" });
   };
 
   useEffect(() => {
@@ -598,6 +632,7 @@ export default function Mypage({
                       <Button
                         type="button"
                         className="cursor-pointer"
+                        disabled={isSubmitting}
                         onClick={handleToggleTributeEdit}
                       >
                         {isTributeEdit ? "완료" : "수정"}
@@ -630,6 +665,7 @@ export default function Mypage({
                       <Button
                         variant="destructive"
                         className="cursor-pointer"
+                        disabled={isSubmitting}
                         onClick={handleDeleteTribute}
                       >
                         삭제
@@ -835,6 +871,7 @@ export default function Mypage({
                       <Button
                         type="button"
                         className="cursor-pointer"
+                        disabled={isSubmitting}
                         onClick={handleToggleMemorialEdit}
                       >
                         {isMemorialEdit ? "완료" : "수정"}
@@ -865,6 +902,7 @@ export default function Mypage({
                   <Button
                     variant="destructive"
                     className="cursor-pointer"
+                    disabled={isSubmitting}
                     onClick={handleDeleteMemorial}
                   >
                     삭제

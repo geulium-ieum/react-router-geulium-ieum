@@ -59,7 +59,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       page,
       size,
     });
-    return { user, token, memorial, tributeList };
+    return { user, memorial, tributeList };
   } catch (error) {
     console.error(error);
     throw new Response("Not Found", { status: 404 });
@@ -138,7 +138,7 @@ export default function MemorialDetail({ loaderData }: Route.ComponentProps) {
     return null;
   }
 
-  const { user, token, memorial, tributeList } = loaderData;
+  const { user, memorial, tributeList } = loaderData;
   const posts = tributeList.content ?? [];
   const isOwner = Boolean(user && user.id === memorial.createdBy);
   const [isEdit, setIsEdit] = useState(false);
@@ -381,7 +381,6 @@ export default function MemorialDetail({ loaderData }: Route.ComponentProps) {
           </div>
         </div>
         <RegisterTributeDialog
-          token={token}
           isOpen={isRegisterDialogOpen}
           setIsOpen={setIsRegisterDialogOpen}
         />

@@ -25,11 +25,9 @@ export interface ReigsterTribute {
 }
 
 export default function RegisterTributeDialog({
-  token,
   isOpen,
   setIsOpen,
 }: {
-  token?: string;
   isOpen: boolean;
   setIsOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }) {

@@ -27,6 +27,7 @@ export default [
     route("/web", "./components/pages/policy/Web.tsx"),
     route("/privacy", "./components/pages/policy/Privacy.tsx"),
     route("/search", "./components/pages/SearchDeceased.tsx"),
+    route("/actions/memorial/create", "./routes/create-memorial.ts"),
     route("/memorial/:id", "./components/pages/MemorialDetail.tsx"),
     route("/mypage", "./components/pages/Mypage.tsx"),
     route("/announcements", "./components/pages/Announcements.tsx"),

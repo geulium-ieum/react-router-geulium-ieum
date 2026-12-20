@@ -1,7 +1,8 @@
 import { userContext } from "~/context/userContext";
 import type { Route } from "./+types/Detail";
 import { getSession } from "~/lib/sessions.server";
-import { redirect, useNavigate } from "react-router";
+import { data, Link, redirect, useFetcher, useNavigate, type ShouldRevalidateFunction } from "react-router";
+import { isResourceId, requireSameOriginPost } from "~/lib/requests.server";
 import { familyGroupService } from "~/lib/services/familyGroup";
 import { userService } from "~/lib/services/user";
 import { Button } from "~/components/ui/button";
@@ -26,10 +27,10 @@ import {
 } from "~/components/ui/dialog";
 import { Label } from "~/components/ui/label";
 import { Input } from "~/components/ui/input";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import RegisterMemorialHallDialog from "~/components/organisms/RegisterMemorialHallDialog";
 import { toast } from "sonner";
-import type { FamilyGroupMember, User } from "~/types";
+import type { FamilyGroupMember } from "~/types";
 import {
   Combobox,
   ComboboxContent,
@@ -38,14 +39,13 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "~/components/ui/combobox";
-import { useRevalidator, Link } from "react-router";
 
 interface MemberRole {
   value: FamilyGroupMember["role"];
   label: "일반" | "관리자" | "";
 }
 
-export async function loader({ request, context }: Route.LoaderArgs) {
+export async function loader({ request, context, params }: Route.LoaderArgs) {
   const user = context.get(userContext);
   const cookie = request.headers.get("Cookie");
   const session = await getSession(cookie);
@@ -53,9 +53,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   if (!user || !token) {
     return redirect("/login");
   }
-  const pathname = new URL(request.url).pathname;
-  const id = pathname.split("/").pop();
-  if (!id) {
+  const { id } = params;
+  if (!isResourceId(id)) {
     return redirect("/family-groups");
   }
   const familyGroupDetail = await familyGroupService.get.familyGroupDetail({
@@ -88,12 +87,78 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   return {
     id,
     user,
-    token,
     familyGroupDetail,
     members,
     memorialContent,
   };
 }
+
+export async function action({ request, context, params }: Route.ActionArgs) {
+  requireSameOriginPost(request);
+  const session = await getSession(request.headers.get("Cookie"));
+  const token = session.get("token");
+  if (!context.get(userContext) || !token) {
+    return redirect("/login");
+  }
+
+  const { id } = params;
+  if (!isResourceId(id)) {
+    return data({ error: "유효하지 않은 그룹입니다." }, { status: 400 });
+  }
+
+  const formData = await request.formData();
+  const intent = formData.get("intent");
+  if (
+    intent !== "deleteMember" &&
+    intent !== "inviteMember" &&
+    intent !== "deleteGroup"
+  ) {
+    return data({ error: "처리할 수 없는 요청입니다." }, { status: 400 });
+  }
+
+  try {
+    if (intent === "deleteMember") {
+      const userId = formData.get("userId");
+      if (!isResourceId(userId)) {
+        return data({ error: "유효하지 않은 멤버입니다." }, { status: 400 });
+      }
+      await familyGroupService.delete.familyGroupMember({ id, userId, token });
+    } else if (intent === "inviteMember") {
+      const email = formData.get("email");
+      const role = formData.get("role");
+      const relationship = formData.get("relationship");
+      if (
+        typeof email !== "string" ||
+        !email.trim() ||
+        (role !== "member" && role !== "admin") ||
+        typeof relationship !== "string"
+      ) {
+        return data({ error: "이메일과 초대 권한을 확인해주세요." }, { status: 400 });
+      }
+      await familyGroupService.post.inviteFamilyGroupMember({
+        id, token, email, role, relationship,
+      });
+    } else {
+      await familyGroupService.delete.familyGroup({ id, token });
+    }
+    return { intent };
+  } catch {
+    const errors = {
+      deleteMember: "멤버 제거에 실패했습니다.",
+      inviteMember: "멤버 초대에 실패했습니다.",
+      deleteGroup: "그룹 제거에 실패했습니다.",
+    };
+    return data({ error: errors[intent] }, { status: 502 });
+  }
+}
+
+export const shouldRevalidate: ShouldRevalidateFunction = ({
+  actionResult,
+  defaultShouldRevalidate,
+}) => {
+  // The component returns to the group list after a successful deletion.
+  return actionResult?.intent === "deleteGroup" ? false : defaultShouldRevalidate;
+};
 
 const memberRoles: MemberRole[] = [
   {
@@ -109,59 +174,54 @@ const memberRoles: MemberRole[] = [
 export default function FamilyGroupDetail({
   loaderData,
 }: Route.ComponentProps) {
-  const { id, user, token, familyGroupDetail, members, memorialContent } =
-    loaderData;
+  const { user, familyGroupDetail, members, memorialContent } = loaderData;
   const [isInviteDialogOpen, setIsInviteDialogOpen] = useState<boolean>(false);
   const [inviteEmail, setInviteEmail] = useState<string>("");
   const [inviteRole, setInviteRole] = useState<MemberRole["label"]>("");
   const [inviteRelationship, setInviteRelationship] = useState<string>("");
-  const [isDeleteMemberDialogOpen, setIsDeleteMemberDialogOpen] =
-    useState<boolean>(false);
+  const [memberToDelete, setMemberToDelete] = useState<string | null>(null);
   const [isDeleteGroupDialogOpen, setIsDeleteGroupDialogOpen] =
     useState<boolean>(false);
   const [isAddMemorialOpen, setIsAddMemorialOpen] = useState<boolean>(false);
 
-  const revalidator = useRevalidator();
-
+  const fetcher = useFetcher<typeof action>();
+  const { data: result, state, reset } = fetcher;
+  const isSubmitting = state !== "idle";
+  const inviteRoleValue = memberRoles.find(({ label }) => label === inviteRole)?.value;
   const navigate = useNavigate();
 
-  const handleBack = () => {
-    navigate(-1);
-  };
-
-  const handleSelectedDeleteMember = async (member: FamilyGroupMember) => {
-    const { userId } = member;
-    try {
-      await familyGroupService.delete.familyGroupMember({
-        token,
-        id,
-        userId,
-      });
-      revalidator.revalidate();
-      setIsDeleteMemberDialogOpen(false);
+  useEffect(() => {
+    if (state !== "idle" || !result) return;
+    reset();
+    if ("error" in result) {
+      toast.error(result.error);
+    } else if (result.intent === "deleteMember") {
+      setMemberToDelete(null);
       toast.success("멤버를 제거했습니다");
-    } catch (error) {
-      toast.error("멤버 제거에 실패했습니다.");
-    }
-  };
-
-  const handleInviteMember = async () => {
-    try {
-      await familyGroupService.post.inviteFamilyGroupMember({
-        id,
-        token,
-        email: inviteEmail,
-        role: inviteRole === "일반" ? "member" : "admin",
-        relationship: inviteRelationship,
-      });
+    } else if (result.intent === "inviteMember") {
       setIsInviteDialogOpen(false);
       setInviteEmail("");
       setInviteRole("");
       setInviteRelationship("");
       toast.success("멤버를 초대했습니다");
-    } catch (error) {
-      toast.error("멤버 초대에 실패했습니다.");
+    } else if (result.intent === "deleteGroup") {
+      toast.success("그룹을 삭제했습니다");
+      navigate("/family-groups", { replace: true });
     }
+  }, [result, state, reset, navigate]);
+
+  const handleBack = () => {
+    navigate(-1);
+  };
+
+  const handleInviteMember = () => {
+    if (!inviteRoleValue) return;
+    fetcher.submit({
+      intent: "inviteMember",
+      email: inviteEmail,
+      role: inviteRoleValue,
+      relationship: inviteRelationship,
+    }, { method: "post" });
   };
 
   const handleInviteCancel = () => {
@@ -169,19 +229,6 @@ export default function FamilyGroupDetail({
     setInviteEmail("");
     setInviteRole("");
     setInviteRelationship("");
-  };
-
-  const handleDeleteGroup = async () => {
-    try {
-      await familyGroupService.delete.familyGroup({
-        id,
-        token,
-      });
-      toast.success("그룹을 삭제했습니다");
-      navigate("/family-groups", { replace: true });
-    } catch (error) {
-      toast.error("그룹 제거에 실패했습니다.");
-    }
   };
 
   return (
@@ -263,8 +310,8 @@ export default function FamilyGroupDetail({
 
                     {user.id === familyGroupDetail.ownerId && (
                       <Dialog
-                        open={isDeleteMemberDialogOpen}
-                        onOpenChange={setIsDeleteMemberDialogOpen}
+                        open={memberToDelete === member.userId}
+                        onOpenChange={(open) => setMemberToDelete(open ? member.userId : null)}
                       >
                         <DialogTrigger asChild>
                           <Button size="sm" variant="destructive">
@@ -281,13 +328,17 @@ export default function FamilyGroupDetail({
                           <div className="flex justify-end gap-3">
                             <Button
                               variant="destructive"
-                              onClick={() => handleSelectedDeleteMember(member)}
+                              disabled={isSubmitting}
+                              onClick={() => fetcher.submit({
+                                intent: "deleteMember",
+                                userId: member.userId,
+                              }, { method: "post" })}
                             >
                               삭제
                             </Button>
                             <Button
                               variant="outline"
-                              onClick={() => setIsDeleteMemberDialogOpen(false)}
+                              onClick={() => setMemberToDelete(null)}
                             >
                               취소
                             </Button>
@@ -375,7 +426,12 @@ export default function FamilyGroupDetail({
                             </FlexDiv>
                           </div>
                           <div className="flex justify-end gap-3">
-                            <Button onClick={handleInviteMember}>초대</Button>
+                            <Button
+                              onClick={handleInviteMember}
+                              disabled={isSubmitting || !inviteEmail.trim() || !inviteRoleValue}
+                            >
+                              초대
+                            </Button>
                             <Button
                               variant="outline"
                               onClick={handleInviteCancel}
@@ -427,7 +483,6 @@ export default function FamilyGroupDetail({
                 )}
               </FlexDiv>
               <RegisterMemorialHallDialog
-                token={token}
                 isOpen={isAddMemorialOpen}
                 setIsOpen={setIsAddMemorialOpen}
               />
@@ -455,7 +510,11 @@ export default function FamilyGroupDetail({
                 </DialogDescription>
               </DialogHeader>
               <div className="flex justify-end gap-3">
-                <Button variant="destructive" onClick={handleDeleteGroup}>
+                <Button
+                  variant="destructive"
+                  disabled={isSubmitting}
+                  onClick={() => fetcher.submit({ intent: "deleteGroup" }, { method: "post" })}
+                >
                   삭제
                 </Button>
                 <Button
